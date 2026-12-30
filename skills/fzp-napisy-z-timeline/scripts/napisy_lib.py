@@ -3,7 +3,7 @@
 # Licencja: MIT + Commons Clause (zob. LICENSE w repozytorium fzp_mcp_skills)
 import json, os, re, sys, time
 
-LIB_VERSION = "3.1.1"
+LIB_VERSION = "3.2"
 MIN_RESOLVE = (21, 1)
 BACKUP_PRESET = "_napisy_backup"
 TC_DF = False  # drop-frame do wyswietlania timecode'ow; ustawiane z inventory w prepare()/build()
@@ -15,6 +15,12 @@ PROFILES = {
     "montazowy": dict(gap_f=0, close_s=1.0, ext_s=1.0, snap_s=0.5, min_s=5 / 6, max_s=7.0, cps=17.0, cps_warn=15.0),
     "netflix": dict(gap_f=2, close_s=0.5, ext_s=0.5, snap_s=0.5, min_s=5 / 6, max_s=7.0, cps=17.0, cps_warn=15.0),
 }
+# Gestosc: "pelne" - jak najpelniejsze napisy w granicach ukladu; "krotkie" - mocniejsze ciecie, ok. jedno zdanie skladowe na napis
+# (domyslnie tez jeden wiersz, LAYOUTS_SHORT, i lagodniejsze progi czasu, bo krotki napis nie musi trwac 5/6 s)
+# sub: koszt samego napisu (wyzszy = mniej, pelniejsze napisy); inner: koszt granicy zdania skladowego wewnatrz napisu
+DENSITY = {"pelne": dict(sub=30, inner=0), "krotkie": dict(sub=10, inner=55, profile=dict(min_s=0.5, cps=20.0, cps_warn=17.0))}
+LAYOUTS_SHORT = {"poziom": (42, 1), "kwadrat": (32, 1), "pion": (24, 1)}
+MAX_PENDING = 15  # tyle korekt najwyzej idzie do decyzji uzytkownika; reszta do raportu jako niepewne
 LAYOUTS = {"poziom": (42, 2), "kwadrat": (32, 2), "pion": (24, 3)}
 
 ONE_LETTER = set("a i o u w z".split())
@@ -22,11 +28,26 @@ PREP = set(("w we z ze na do od ode po przy przez przeze przed przede za nad nad
             "między miedzy wśród obok koło około oprócz zamiast według wobec ponad poprzez spod znad sprzed zza "
             "poza wokół dookoła mimo naprzeciw").split())
 CONJ = set(("i a ale lub albo oraz czy lecz bo że żeby aby gdy kiedy jeśli jeżeli więc ponieważ gdyż choć "
-            "chociaż by ani ni zaś jednak natomiast bowiem iż").split())
+            "chociaż by ani ni zaś jednak natomiast bowiem iż niż").split())
 STARTERS = set(("że żeby aby ale bo więc gdy kiedy jeśli jeżeli ponieważ gdyż choć chociaż lecz jednak "
                 "natomiast bowiem zaś a co gdzie jak jaki jaka jakie jakiego jakim jakiej jakich ile ilu "
                 "dlaczego czemu skąd dokąd kto czyj czyja czyje iż").split())
 ABBR = set("np. itd. itp. tzn. tj. dr. prof. inż. mgr. ul. godz. min. ok. tys. mln. mld. zł. r. w. nr. św. o.c. ks.".split())
+ABBR_END = set("r. zł. itd. itp. min. godz.".split())  # moga tez konczyc zdanie, gdy dalej jest wielka litera
+DET = set(("ten ta to te ci tego tej tych tym tymi temu tę tą mój moja moje moim mojego mojej moich twój twoja twoje "
+           "nasz nasza nasze naszego naszej naszych naszym wasz wasza wasze swój swoja swoje swojego swojej swoich swoim swoją "
+           "jego jej ich każdy każda każde każdego każdej jakiś jakaś jakieś inny inna inne żaden żadna żadne jeden jedna jedno "
+           "bardzo tak zbyt dość całkiem zupełnie najbardziej bardziej mniej coraz ponad około prawie blisko niemal tylko "
+           "pan pani pana panią dr prof. inż. ul. św. nawet aż zwłaszcza szczególnie głównie właśnie "
+           "pierwszy pierwsza pierwsze pierwszego pierwszej drugi druga drugie drugiego drugiej trzeci trzecia trzecie "
+           "dwa dwie dwóch trzy trzech cztery czterech pięć pięciu sześć siedem osiem dziewięć dziesięć dziesięciu "
+           "kilka kilku kilkanaście kilkadziesiąt sto dwieście tysiąc tysiące tysięcy milion miliony milionów pół wiele dużo mało tyle").split())
+AUX = set(("będę będziesz będzie będziemy będziecie będą może mogę możesz możemy mogą można trzeba warto chcę chcesz chce "
+           "chcemy chcą chciałem chciałam chciałbym chciałabym chcielibyśmy muszę musisz musi musimy muszą powinien powinna "
+           "powinno powinniśmy umiem umie potrafię potrafi jest są był była było byli były jestem jesteśmy ma mam mamy mają").split())
+APPROX = set("ponad około koło blisko prawie niemal do od po".split())
+ADJ = re.compile(r"(ego|emu|ych|ich|ymi|imi|nej|wej|skiej|ckiej|owa|owy|owe|ska|ski|skie|cka|cki|ckie|czna|czny|czne|lna|lny|lne|jszy|jsza|jsze|jszej|ną|wą|ską|cką|(?<!b)ym)$")
+NEG = set("nie nigdy nikt nic ani bez żaden żadna żadne żadnego żadnej żadnych".split())
 PUNCT_END = re.compile(r"[.?!…]+[\"”»)]*$")
 NUM = re.compile(r"^\d[\d.,:%]*$")
 
@@ -208,6 +229,7 @@ def snapshot(resolve, project, workdir, force=False):
         folder=_folder_path(mp, mp.GetCurrentFolder()), render_mode=project.GetCurrentRenderMode(),
         fmt=project.GetCurrentRenderFormatAndCodec(), preset=preset if project.SaveAsNewRenderPreset(preset) else None,
         lang=project.GetSetting("transcriptionLanguage"),
+        lang_ext=project.GetSetting("transcriptionExtendedLanguageSupport"),
         audio_enabled=[bool(tl.GetIsTrackEnabled("audio", i)) for i in range(1, tl.GetTrackCount("audio") + 1)],
         jobs=[j["JobId"] for j in (project.GetRenderJobList() or [])], created=[], finished=False,
         lib=LIB_VERSION, started=time.strftime("%Y-%m-%d %H:%M"),
@@ -254,6 +276,8 @@ def restore(resolve, project, workdir, remove_media=True):
         project.SetCurrentRenderFormatAndCodec(st["fmt"]["format"], st["fmt"]["codec"])
     if st.get("lang") is not None:
         project.SetSetting("transcriptionLanguage", st["lang"])
+    if st.get("lang_ext") is not None:
+        project.SetSetting("transcriptionExtendedLanguageSupport", st["lang_ext"])
     mp = project.GetMediaPool()
     if remove_media:
         for fpath in st.get("created", []):
@@ -366,6 +390,18 @@ def render_done(project, job, wait_s=45):
     return s.get("JobStatus"), s.get("CompletionPercentage")
 
 
+def set_transcription_language(project, lang="pl"):
+    """Polski dziala tylko z wlaczona obsluga jezykow rozszerzonych; bez niej SetSetting po cichu zostawia np. 'auto'."""
+    if project.GetSetting("transcriptionLanguage") == lang:
+        return True
+    project.SetSetting("transcriptionLanguage", lang)
+    if project.GetSetting("transcriptionLanguage") == lang:
+        return True
+    project.SetSetting("transcriptionExtendedLanguageSupport", "1")
+    project.SetSetting("transcriptionLanguage", lang)
+    return project.GetSetting("transcriptionLanguage") == lang
+
+
 def import_and_transcribe(resolve, project, workdir, wav_path, speakers=True):
     """Przywraca sciezki audio, importuje WAV do binu Napisy i startuje transkrypcje (na stronie Edit)."""
     st = _state(workdir)
@@ -376,8 +412,8 @@ def import_and_transcribe(resolve, project, workdir, wav_path, speakers=True):
         project.DeleteRenderJob(j)
     project.LoadRenderPreset(st["preset"]) if st.get("preset") else None
     project.SetCurrentRenderMode(st["render_mode"])
-    if project.GetSetting("transcriptionLanguage") != "pl":
-        project.SetSetting("transcriptionLanguage", "pl")
+    if not set_transcription_language(project, "pl"):
+        raise RuntimeError("Resolve nie przyjal polskiego jako jezyka transkrypcji (Project Settings > Transcription)")
     mp = project.GetMediaPool()
     mp.SetCurrentFolder(get_bin(mp))
     clips = mp.ImportMedia([wav_path]) or []
@@ -496,28 +532,115 @@ def _norm(t):
     return re.sub(r"[^\w]", "", t.lower())
 
 
-def _find(seq, phrase):
+def _find(seq, phrase, nth=None):
+    """Szuka fragmentu. Zwraca (pozycja, liczba slow), None albo liczbe trafien, gdy fragment jest niejednoznaczny."""
     toks = phrase.split()
+    if not toks:
+        return None
     for cmp in (lambda a, b: a == b, lambda a, b: _norm(a) == _norm(b)):
-        for k in range(len(seq) - len(toks) + 1):
-            if all(cmp(seq[k + j]["t"], toks[j]) for j in range(len(toks))):
-                return k, len(toks)
+        hits = [k for k in range(len(seq) - len(toks) + 1)
+                if all(cmp(seq[k + j]["t"], toks[j]) for j in range(len(toks)))]
+        if hits:
+            if nth:
+                return (hits[nth - 1], len(toks)) if nth <= len(hits) else None
+            return (hits[0], len(toks)) if len(hits) == 1 else len(hits)
     return None
+
+
+def _find_err(un, phrase, hit):
+    if hit is None:
+        return "U%d: nie znaleziono '%s'" % (un, phrase)
+    return "U%d: '%s' wystepuje %d razy - podaj dluzszy fragment albo \"nth\"" % (un, phrase, hit)
+
+
+def _lev(a, b):
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        prev, row[0] = row[0], i
+        for j, y in enumerate(b, 1):
+            prev, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, prev + (x != y))
+    return row[-1]
+
+
+def _fold(t):
+    return t.lower().translate(str.maketrans("ąćęłńóśźż", "acelnoszz"))
+
+
+def edit_kind(old, new):
+    """Rodzaj korekty: 'forma' (interpunkcja, wielkosc liter), 'drobna' (literowka, koncowka, ogonki, spacja),
+    'istotna' (inne slowo, liczba, przeczenie, nazwa wlasna, dodanie lub usuniecie slow)."""
+    o, n = [_norm(x) for x in old.split()], [_norm(x) for x in new.split()]
+    o, n = [x for x in o if x], [x for x in n if x]
+    if o == n:
+        return "forma"
+    if not n or not o or re.search(r"\d", old + new):
+        return "istotna"
+    neg = lambda ws: sorted(w for w in ws if w in NEG)
+    if neg(o) != neg(n):
+        return "istotna"
+    if "".join(o) == "".join(n):
+        return "drobna"  # tylko pisownia laczna/rozdzielna
+    if len(o) != len(n):
+        return "istotna"
+    raw = [x for x in new.split() if _norm(x)]
+    for a, b, r in zip(o, n, raw):
+        if a == b or _fold(a) == _fold(b):
+            continue
+        if re.sub(r"^\W+", "", r)[:1].isupper() or a == "nie" + b or b == "nie" + a:
+            return "istotna"
+        if _lev(a, b) > (1 if min(len(a), len(b)) <= 4 else 2):
+            return "istotna"
+    return "drobna"
+
+
+def triage(words, units, plan, fps):
+    """Rozdziela korekty: (plan do zastosowania, lista do decyzji, lista drobnych, liczba korekt formy).
+    Korekta istotna wchodzi tylko z "ok": true (decyzja uzytkownika albo slownik nazw)."""
+    keep, pending, minor, form, last = [], [], [], 0, {}
+    for ed in plan.get("edits", []):
+        last[(ed["u"], ed["old"], ed.get("nth"))] = ed  # ta sama korekta podana ponownie zastepuje poprzednia
+    for ed in last.values():
+        kind = edit_kind(ed["old"], ed.get("new", ""))
+        if ed.get("ok") is False:
+            continue
+        seq = [words[i] for i in units[ed["u"] - 1]]
+        hit = _find(seq, ed["old"], ed.get("nth"))
+        fr = seq[hit[0]]["s"] if isinstance(hit, tuple) else seq[0]["s"]
+        row = dict(u=ed["u"], tc=f2tc(fr, fps), old=ed["old"], new=ed.get("new", ""))
+        if ed.get("nth"):
+            row["nth"] = ed["nth"]
+        if kind == "istotna" and not ed.get("ok"):
+            if not isinstance(hit, tuple):
+                keep.append(ed)  # apply_plan zglosi blad dopasowania
+                continue
+            risk = 2 if re.search(r"\d", ed["old"] + ed.get("new", "")) or {_norm(x) for x in (ed["old"] + " " + ed.get("new", "")).split()} & NEG else 1
+            pending.append(dict(row, sure=ed.get("sure", ""), _r=risk))
+            continue
+        keep.append(ed)
+        if kind == "forma":
+            form += 1
+        elif kind == "drobna":
+            minor.append(row)
+    pending.sort(key=lambda r: (-r["_r"], r["u"]))
+    for i, r in enumerate(pending, 1):
+        r.pop("_r")
+        r["id"] = i
+    return dict(plan, edits=keep), pending, minor, form
 
 
 def apply_plan(words, units, plan):
     """plan = {"edits":[{"u":1,"old":"odra","new":"Odra"}], "split":[{"u":4,"before":"przed atakiem"}],
                "join":[3], "drop":[7], "speakers":{"12":"B"}}. Numery U z units_text. Zwraca (lista jednostek z kopiami slow, bledy)."""
     errors = []
-    U = [[dict(words[i]) for i in u] for u in units]
+    U = [[dict(words[i], id=str(i)) for i in u] for u in units]
     for un, spk in (plan.get("speakers") or {}).items():  # recznie wskazany mowca jednostki
         for w in U[int(un) - 1]:
             w["sp"] = spk
     for ed in plan.get("edits", []):
         u = U[ed["u"] - 1]
-        hit = _find(u, ed["old"])
-        if not hit:
-            errors.append("U%d: nie znaleziono '%s'" % (ed["u"], ed["old"]))
+        hit = _find(u, ed["old"], ed.get("nth"))
+        if not isinstance(hit, tuple):
+            errors.append(_find_err(ed["u"], ed["old"], hit))
             continue
         k, n = hit
         old = u[k:k + n]
@@ -528,10 +651,11 @@ def apply_plan(words, units, plan):
         else:
             tot = sum(len(t) for t in new) or 1
             rep, acc = [], 0
-            for t in new:
+            for k2, t in enumerate(new):
                 a = s + int(round((e - s) * acc / tot))
                 acc += len(t)
-                rep.append(dict(t=t, s=a, e=s + int(round((e - s) * acc / tot)), sp=old[0]["sp"]))
+                rep.append(dict(t=t, s=a, e=s + int(round((e - s) * acc / tot)), sp=old[0]["sp"],
+                                id="%s+%d" % (old[0]["id"], k2)))
         U[ed["u"] - 1] = u[:k] + rep + u[k + n:]
     splits = {}
     for sp in plan.get("split", []):
@@ -547,12 +671,14 @@ def apply_plan(words, units, plan):
         for phrase in splits.get(n, []):
             last = parts[-1]
             hit = _find(last[1:], phrase)
-            if not hit:
-                errors.append("U%d: nie znaleziono miejsca podzialu '%s'" % (n, phrase))
+            if not isinstance(hit, tuple):
+                errors.append("podzial " + _find_err(n, phrase, hit))
                 continue
             k = hit[0] + 1
+            last[k]["cut"] = True  # wymuszona granica napisu
             parts[-1:] = [last[:k], last[k:]]
         if pending_join and out:
+            parts[0][0]["glue"] = True  # tu granicy napisu ma nie byc
             out[-1] = out[-1] + parts[0]
             parts = parts[1:]
         out.extend(parts)
@@ -561,22 +687,53 @@ def apply_plan(words, units, plan):
 
 
 # ---------------------------------------------------------------- lamanie wierszy
-def _break_cost(a, b):
+def _glue(a, b):
+    """Jak bardzo dwa sasiednie slowa trzymaja sie razem (0 = wcale)."""
     ba, bb = _bare(a), _bare(b)
+    if a[-1:] in ",;:–" or _sentence_end(a):
+        return 0
     c = 0
-    if ba in ONE_LETTER or ba in PREP or ba in CONJ or ba == "nie":
+    if ba in ONE_LETTER or ba in PREP or ba in CONJ or ba in STARTERS or ba == "nie" or ba.startswith("któr"):
         c += 100
-    if NUM.match(ba):
+    if NUM.match(ba) or (NUM.match(bb) and ba in APPROX):
         c += 60
     if ba == "się" or bb == "się":
-        c += 30
-    if a[:1].isupper() and b[:1].isupper() and not _sentence_end(a):
+        c += 45
+    if bb in ("by", "li", "że"):
+        c += 20
+    if a[:1].isupper() and b[:1].isupper():
+        c += 60
+    free = bb not in STARTERS and bb not in CONJ and bb not in PREP and not bb.startswith("któr")
+    if ba in DET and free:
         c += 40
-    if a[-1:] in ",.;:?!…–":
-        c -= 20
-    if bb in STARTERS or bb in PREP or bb in CONJ:
-        c -= 10
+    elif ba in AUX and free:
+        c += 35 if re.search(r"(ć|c)$", bb) or (ba.startswith("będ") and re.search(r"(ł|ła|ło|li|ły)$", bb)) else 18
+    elif free and len(ba) > 3 and ADJ.search(ba):
+        c += 22  # przymiotnik + rzeczownik
+    elif free and len(bb) > 6 and ADJ.search(bb):
+        c += 15  # rzeczownik + przymiotnik
     return c
+
+
+def _place(a, b, nx=""):
+    """Jak dobrym miejscem na zlamanie jest punkt miedzy a i b (0 = najlepsze). nx: slowo po b ("i że", "na który")."""
+    bb, bn = _bare(b), _bare(nx)
+    rel = bb in STARTERS or bb.startswith("któr") or ((bb in CONJ or bb in PREP) and (bn in STARTERS or bn.startswith("któr")))
+    if _sentence_end(a) or (a.lower() in ABBR_END and b[:1].isupper()):
+        return 0
+    if a[-1:] in ",;:–":
+        return 0 if rel or bb in CONJ or bb in PREP else 4
+    if rel:
+        return 6
+    if bb in CONJ:
+        return 7
+    if bb in PREP and bb not in APPROX:
+        return 9 + (12 if _bare(a) in AUX else 0)
+    return 18
+
+
+def _break_cost(a, b, nx=""):
+    return _place(a, b, nx) + _glue(a, b)
 
 
 def _ln(ws):
@@ -589,36 +746,28 @@ def layout_unit(ws, M, L):
         return [ws], 0
     best = None
     n = len(ws)
+    ln = [0]  # dlugosci narastajaco (ze spacja)
+    for w in ws:
+        ln.append(ln[-1] + len(w) + 1)
+    size = lambda a, b: ln[b] - ln[a] - 1
+    brk = [0] + [_break_cost(ws[k - 1], ws[k], ws[k + 1] if k + 1 < n else "") for k in range(1, n)]
+    stub = lambda x: max(0, 8 - x) * 2  # bardzo krotki wiersz
     if L >= 2:
         for k in range(1, n):
-            a, b = ws[:k], ws[k:]
-            la, lb = _ln(a), _ln(b)
+            la, lb = size(0, k), size(k, n)
             if la <= M and lb <= M:
-                c = _break_cost(ws[k - 1], ws[k]) + abs(la - lb) * 0.5 + (5 if la > lb else 0)
+                c = brk[k] + abs(la - lb) * 0.5 + (4 if la > lb else 0) + stub(la) + stub(lb)
                 if best is None or c < best[1]:
-                    best = ([a, b], c)
+                    best = ([ws[:k], ws[k:]], c)
     if best is None and L >= 3:
         for k in range(1, n - 1):
             for j in range(k + 1, n):
-                parts = [ws[:k], ws[k:j], ws[j:]]
-                ls = [_ln(p) for p in parts]
+                ls = (size(0, k), size(k, j), size(j, n))
                 if max(ls) <= M:
-                    c = _break_cost(ws[k - 1], ws[k]) + _break_cost(ws[j - 1], ws[j]) + (max(ls) - min(ls)) * 0.5
+                    c = brk[k] + brk[j] + (max(ls) - min(ls)) * 0.5 + sum(stub(x) for x in ls)
                     if best is None or c < best[1]:
-                        best = (parts, c)
+                        best = ([ws[:k], ws[k:j], ws[j:]], c)
     return best if best else None
-
-
-def layout_sub(units, M, L):
-    texts = [[w["t"] for w in u] for u in units]
-    flat = [t for u in texts for t in u]
-    if len(units) == 1:
-        return layout_unit(flat, M, L)
-    if L >= 2 and len(units) <= L and all(_ln(u) <= M for u in texts):
-        return texts, 0  # kazde zdanie skladowe w osobnym wierszu
-    if L == 1 and _ln(flat) <= M:
-        return [flat], 0
-    return None
 
 
 # ---------------------------------------------------------------- napisy
@@ -627,30 +776,101 @@ def _mk(units):
     return dict(units=units, ws=ws[0]["s"], we=ws[-1]["e"], sp=ws[0]["sp"])
 
 
-def split_long(units_words, fps, P, M, L):
-    """Dzieli jednostki, ktore nie mieszcza sie w napisie lub trwaja dluzej niz max_s."""
-    maxf = P["max_s"] * fps
-    out, warn = [], []
-    stack = list(units_words)[::-1]
-    while stack:
-        u = stack.pop()
-        if (layout_unit([w["t"] for w in u], M, L) and u[-1]["e"] - u[0]["s"] <= maxf) or len(u) < 2:
-            if not layout_unit([w["t"] for w in u], M, L):
-                warn.append("%s slowo dluzsze niz %d znakow: %s" % (f2tc(u[0]["s"], fps), M, u[0]["t"]))
-            out.append(u)
+def segments(ws, fixes, fps):
+    """Dzieli strumien slow na odcinki, ktorych granic podzial nie przekracza: koniec zdania, zmiana mowcy, cisza > 2 s,
+    reczny split. "glue" (join) znosi granice. Reczne uklady (fixes) sa osobnymi, gotowymi odcinkami."""
+    pos = {w["id"]: i for i, w in enumerate(ws)}
+    ready, skipped = {}, 0
+    for fx in fixes:
+        ids = [pos.get(i) for i in fx["ids"]]
+        if None in ids or ids != list(range(ids[0], ids[0] + len(ids))):
+            skipped += 1  # slowa zmienily sie po pozniejszej korekcie
             continue
-        best = None
-        tot = _ln([w["t"] for w in u])
-        for k in range(1, len(u)):
-            la = _ln([w["t"] for w in u[:k]])
-            pause = (u[k]["s"] - u[k - 1]["e"]) / fps
-            c = _break_cost(u[k - 1]["t"], u[k]["t"]) + abs(la - (tot - la)) * 0.3 - pause * 30
-            if best is None or c < best[1]:
-                best = (k, c)
-        k = best[0]
-        stack.append(u[k:])
-        stack.append(u[:k])
-    return out, warn
+        ready[ids[0]] = fx
+    out, cur, i = [], [], 0
+    def flush():
+        if cur:
+            out.append((list(cur), None))
+            cur.clear()
+    while i < len(ws):
+        if i in ready:
+            flush()
+            n = len(ready[i]["ids"])
+            out.append((ws[i:i + n], ready[i]["subs"]))
+            i += n
+            continue
+        w = ws[i]
+        if cur:
+            p = ws[i - 1]
+            if w.get("cut") or (not w.get("glue") and (_sentence_end(p["t"]) or p["sp"] != w["sp"]
+                                                       or w["s"] - p["e"] > 2 * fps)):
+                flush()
+        cur.append(w)
+        i += 1
+    flush()
+    return out, skipped
+
+
+def optimize(ws, cuts, fps, P, M, L, dens):
+    """Najlepszy podzial odcinka na napisy razem z lamaniem wierszy (programowanie dynamiczne po calym odcinku).
+    Zwraca (lista napisow, ostrzezenia); napis = lista wierszy = lista list slow."""
+    D = DENSITY[dens]
+    n, INF = len(ws), float("inf")
+    snap, maxf = P["snap_s"] * fps, P["max_s"] * fps
+    place, inner, bound = [0] * n, [0] * n, [0] * n  # indeks k: granica miedzy k i k+1
+    for k in range(n - 1):
+        a, b = ws[k], ws[k + 1]
+        pause = max(0, b["s"] - a["e"]) / fps
+        cut = any(a["e"] - 1 <= c <= b["s"] + 1 for c in cuts)
+        near = cut or any(a["e"] - snap <= c <= b["s"] + snap for c in cuts)
+        pl = _place(a["t"], b["t"], ws[k + 2]["t"] if k + 2 < n else "")
+        bound[k] = pl * 2 + _glue(a["t"], b["t"]) * 1.3 - min(15, pause * 25) - (10 if near else 0)
+        if b.get("glue"):
+            bound[k] += 500
+        place[k] = pl
+        clause = pl == 0 or (pl <= 6 and a["t"][-1:] not in ",;:–")
+        inner[k] = (30 * pause if pause > 0.5 else 0) + (12 if cut else 0) + (D["inner"] if clause else 0)
+    has = [0] * (n + 1)  # ile granic zdan skladowych przed slowem k
+    for k in range(n - 1):
+        has[k + 1] = has[k] + (1 if ws[k]["t"][-1:] in ",;:–" or place[k] <= 6 else 0)
+    best, prev, lay = [INF] * (n + 1), [0] * (n + 1), [None] * (n + 1)
+    best[0] = 0
+    warn = []
+    for j in range(1, n + 1):
+        inn = 0
+        for i in range(j - 1, -1, -1):
+            if i < j - 1:
+                inn += inner[i]
+            t = [w["t"] for w in ws[i:j]]
+            ch, d = _ln(t), ws[j - 1]["e"] - ws[i]["s"]
+            single = i == j - 1
+            if not single and (ch > M * L + L or d > maxf):
+                break
+            r = layout_unit(t, M, L)
+            if not r:
+                if not single:
+                    continue
+                r = ([t], 1000)
+            sec = d / fps
+            avail = ((ws[j]["s"] - ws[i]["s"]) / fps) if j < n else sec + P["ext_s"]
+            c = D["sub"] + r[1] + inn + (bound[j - 1] if j < n else 0)
+            c += max(0, 1.0 - sec) * 60 + max(0, 12 - ch) * 2
+            if j < n and place[j - 1] > 6 and has[j - 1] - has[i] > 0:
+                c += 25  # napis zaczyna kolejne zdanie skladowe i urywa je w polowie
+            c += max(0, ch / max(avail, 0.04) - P["cps"]) * 3
+            if best[i] + c < best[j]:
+                best[j], prev[j], lay[j] = best[i] + c, i, r
+    out, j = [], n
+    while j:
+        i, k, lines = prev[j], prev[j], []
+        for l in lay[j][0]:
+            lines.append(ws[k:k + len(l)])
+            k += len(l)
+        if _ln([w["t"] for w in ws[i:j]]) > M and len(lines) == 1:
+            warn.append("%s slowo dluzsze niz %d znakow: %s" % (f2tc(ws[i]["s"], fps), M, ws[i]["t"]))
+        out.append(lines)
+        j = i
+    return out[::-1], warn
 
 
 def compute_timing(subs, cuts, fps, P, tl_end):
@@ -737,53 +957,33 @@ def _chars(s):
     return sum(len(" ".join(w["t"] for w in u)) for u in s["units"])
 
 
-def _flags(s, fps, P):
-    dur = (s["en"] - s["st"]) / fps
-    return dict(short=dur < P["min_s"] - 1e-6, fast=dur > 0 and _chars(s) / dur > P["cps"])
-
-
-def build_subs(units_words, cuts, fps, P, M, L, tl_end, merge=True):
-    parts, warn = split_long(units_words, fps, P, M, L)
-    subs = [_mk([u]) for u in parts]
-    maxf = P["max_s"] * fps
-    close = P["close_s"] * fps
-    for _ in range(50):
-        compute_timing(subs, cuts, fps, P, tl_end)
-        if not merge:
-            break
-        changed = False
-        for i, s in enumerate(subs):
-            fl = _flags(s, fps, P)
-            if not (fl["short"] or fl["fast"]):
-                continue
-            cand = []
-            for j in (i - 1, i + 1):
-                if 0 <= j < len(subs):
-                    a, b = (subs[j], s) if j < i else (s, subs[j])
-                    if a["sp"] != b["sp"] or len(a["units"]) + len(b["units"]) > max(L, 1):
-                        continue
-                    if _sentence_end(a["units"][-1][-1]["t"]):
-                        continue  # laczymy tylko czesci jednego zdania: inne zdanie moze nalezec do innej osoby
-                    if b["ws"] - a["we"] > close or b["we"] - a["ws"] > maxf:
-                        continue
-                    if any(a["we"] < c <= b["ws"] for c in cuts):
-                        continue
-                    if not layout_sub(a["units"] + b["units"], M, L):
-                        continue
-                    cand.append((b["we"] - a["ws"], min(i, j)))
-            if cand:
-                k = min(cand)[1]
-                subs[k:k + 2] = [_mk(subs[k]["units"] + subs[k + 1]["units"])]
-                changed = True
-                break
-        if not changed:
-            break
+def build_subs(ws, cuts, fps, P, M, L, tl_end, density="pelne", fixes=()):
+    subs, warn = [], []
+    segs, skipped = segments(ws, fixes, fps)
+    for seg, ready in segs:
+        if ready:
+            k, made = 0, []
+            for counts in ready:
+                lines = []
+                for c in counts:
+                    lines.append(seg[k:k + c])
+                    k += c
+                made.append(lines)
+        else:
+            made, w = optimize(seg, cuts, fps, P, M, L, density)
+            warn += w
+        for x, lines in enumerate(made):
+            s = _mk([[w for l in lines for w in l]])
+            s["lines"] = [" ".join(w["t"] for w in l) for l in lines]
+            ends = [l[-1] for l in lines]
+            nxt = [l[0] for l in lines[1:]]
+            s["hang"] = [a["t"] for a, b in zip(ends, nxt) if _glue(a["t"], b["t"]) >= 100]
+            if x + 1 < len(made) and _glue(ends[-1]["t"], made[x + 1][0][0]["t"]) >= 100:
+                s["hang"].append(ends[-1]["t"])
+            subs.append(s)
+    compute_timing(subs, cuts, fps, P, tl_end)
     borrow_time(subs, cuts, fps, P)
-    for s in subs:
-        lay = layout_sub(s["units"], M, L)
-        s["lines"] = [" ".join(l) for l in lay[0]] if lay else [" ".join(w["t"] for u in s["units"] for w in u)]
-        s["break_cost"] = lay[1] if lay else 999
-    return subs, warn
+    return subs, warn, skipped
 
 
 def validate(subs, words_total, cuts, fps, P, M, L):
@@ -797,8 +997,8 @@ def validate(subs, words_total, cuts, fps, P, M, L):
         txt = " / ".join(s["lines"])
         if len(s["lines"]) > L or any(len(l) > M for l in s["lines"]):
             W.append("%s za dlugi wiersz lub za duzo wierszy: %s" % (tc, txt))
-        if s["break_cost"] >= 100:
-            W.append("%s niezreczne lamanie wiersza: %s" % (tc, txt))
+        if s["hang"]:
+            W.append("%s wiszace slowo na koncu wiersza (%s): %s" % (tc, ", ".join(s["hang"]), txt))
         if dur < P["min_s"] - 1e-6:
             W.append("%s krotki napis %.2f s: %s" % (tc, dur, txt))
         if dur > P["max_s"] + 1e-6:
@@ -850,11 +1050,13 @@ def prepare(workdir, profile="montazowy"):
     return units_text(words, units, fps)
 
 
-def build(workdir, plan, profile="montazowy", max_chars=None, max_lines=None, merge=True, per_speaker=False,
-          tc_clock=False):
+def build(workdir, plan, profile="montazowy", max_chars=None, max_lines=None, density="pelne", per_speaker=False,
+          tc_clock=False, merge=None):
     """Stosuje plan, buduje napisy, waliduje i zapisuje SRT. Zwraca dict z podgladem i ostrzezeniami.
     files: SRT do wstawienia w Resolve - czasy = bezwzgledny timecode timeline'u (Insert ... Using Timecode
     czyta SRT bezwzglednie). delivery: SRT dla klienta od 00:00:00 (tylko gdy timeline nie startuje od zera).
+    density: "pelne" (domyslnie) albo "krotkie" (mocniejsze ciecie). merge: nieuzywane, dla starych params.json.
+    pending: korekty istotne bez "ok" - NIE sa w napisach, czekaja na decyzje (potem rebuild(W, accept=[id...])).
     tc_clock=True: plik do Resolve liczony wg nominalnego FPS (timecode), na wypadek przesuniecia przy 23,976/29,97."""
     global TC_DF
     words = _load(workdir, "words.json")
@@ -863,15 +1065,24 @@ def build(workdir, plan, profile="montazowy", max_chars=None, max_lines=None, me
     inv, cuts = meta["inv"], meta["cuts"]
     TC_DF = bool(inv.get("df"))
     fps = exact_fps(inv["fps"])
-    P = PROFILES[profile]
-    M = max_chars or inv["layout"][0]
-    L = max_lines or inv["layout"][1]
     plan = plan or {}
-    uw, errors = apply_plan(words, units, plan)
+    if density not in DENSITY:
+        return dict(errors=["density: 'pelne' albo 'krotkie', nie '%s'" % density])
+    bad = [ed["u"] for ed in plan.get("edits", []) + plan.get("split", []) if not 1 <= ed["u"] <= len(units)]
+    if bad:
+        return dict(errors=["nie ma jednostek U: %s" % bad])
+    P = dict(PROFILES[profile], **DENSITY[density].get("profile", {}))
+    preset = LAYOUTS_SHORT[inv["orientation"]] if density == "krotkie" else inv["layout"]
+    M, L = max_chars or preset[0], max_lines or preset[1]
+    active, pending, minor, form = triage(words, units, plan, fps)
+    uw, errors = apply_plan(words, units, active)
     if errors:
         return dict(errors=errors)
+    sig = [M, L, density]
+    lay = _load(workdir, "layout.json") if os.path.exists(os.path.join(workdir, "layout.json")) else dict(sig=sig, fixes=[])
+    fixes = lay["fixes"] if lay["sig"] == sig else []
     _dump(workdir, "plan.json", plan)
-    _dump(workdir, "params.json", dict(profile=profile, max_chars=M, max_lines=L, merge=merge,
+    _dump(workdir, "params.json", dict(profile=profile, max_chars=M, max_lines=L, density=density,
                                        per_speaker=per_speaker, tc_clock=tc_clock))
     total = sum(len(u) for u in uw)
     groups = {}
@@ -880,9 +1091,15 @@ def build(workdir, plan, profile="montazowy", max_chars=None, max_lines=None, me
             groups.setdefault(u[0]["sp"], []).append(u)
     else:
         groups = {"": uw}
-    res = dict(files=[], delivery=[], preview=[], warnings=[], warnings_soft=[], counts={})
+    res = dict(files=[], delivery=[], preview=[], warnings=[], warnings_soft=[], counts={},
+               pending=pending[:MAX_PENDING], uncertain=pending[MAX_PENDING:], minor=minor, form=form)
+    _dump(workdir, "pending.json", pending)
+    allsubs, skipped = [], 0
     for sp, gu in groups.items():
-        subs, warn = build_subs(gu, cuts, fps, P, M, L, inv["end_frame"], merge)
+        gids = {w["id"] for u in gu for w in u}
+        subs, warn, sk = build_subs([w for u in gu for w in u], cuts, fps, P, M, L, inv["end_frame"], density,
+                                    [fx for fx in fixes if fx["ids"][0] in gids])
+        skipped += sk
         warn += validate(subs, sum(len(u) for u in gu), cuts, fps, P, M, L)
         tag = ("_" + re.sub(r"\W+", "", sp)) if sp else ""
         v = 1
@@ -900,16 +1117,72 @@ def build(workdir, plan, profile="montazowy", max_chars=None, max_lines=None, me
         for x in warn:  # 15-17 zn/s to normalne tempo mowy: osobna lista, w raporcie tylko liczba
             m = re.search(r"szybki napis ([\d.]+) zn/s", x)
             (res["warnings_soft"] if m and float(m.group(1)) <= P["cps"] else res["warnings"]).append(x)
-        res["preview"] += ["%s-%s %s" % (f2tc(s["st"], fps), f2tc(s["en"], fps), " / ".join(s["lines"])) for s in subs]
+        for s in subs:
+            allsubs.append(dict(ids=[w["id"] for w in s["units"][0]], words=[w["t"] for w in s["units"][0]]))
+            res["preview"].append("N%d %s-%s %s" % (len(allsubs), f2tc(s["st"], fps), f2tc(s["en"], fps),
+                                                    " / ".join(s["lines"])))
         json.dump([dict(st=s["st"], en=s["en"], lines=s["lines"]) for s in subs],
                   open(path[:-4] + ".json", "w", encoding="utf-8"), ensure_ascii=False)
-    res["params"] = dict(profile=profile, max_chars=M, max_lines=L, words=total)
+    _dump(workdir, "subs.json", allsubs)
+    if skipped or (lay["fixes"] and lay["sig"] != sig):
+        res["layout_skipped"] = skipped or len(lay["fixes"])  # reczne uklady nieaktualne po zmianie tekstu lub parametrow
+    res["params"] = dict(profile=profile, max_chars=M, max_lines=L, density=density, words=total)
     return res
 
 
-def rebuild(workdir, plan_patch=None, **overrides):
+def relayout(workdir, fixes):
+    """Reczna korekta ukladu gotowych napisow, bez zmiany slow. fixes = [{"n": 12, "text": "wiersz / wiersz"},
+    {"n": [13, 14], "text": "wiersz / wiersz | wiersz"}]: n = numery N z ostatniego podgladu, "/" = nowy wiersz,
+    "|" = nowy napis. Dobre poprawki stosuje, bledne zwraca w layout_errors."""
+    subs = _load(workdir, "subs.json")
+    params = _load(workdir, "params.json")
+    M, L = params["max_chars"], params["max_lines"]
+    sig = [M, L, params.get("density", "pelne")]
+    lay = _load(workdir, "layout.json") if os.path.exists(os.path.join(workdir, "layout.json")) else dict(sig=sig, fixes=[])
+    if lay["sig"] != sig:
+        lay = dict(sig=sig, fixes=[])
+    errors = []
+    for fx in fixes:
+        ns = fx["n"] if isinstance(fx["n"], list) else [fx["n"]]
+        name = "N" + "-".join(str(x) for x in ns)
+        if ns != list(range(ns[0], ns[0] + len(ns))) or ns[0] < 1 or ns[-1] > len(subs):
+            errors.append("%s: numery musza byc kolejne i istniec w podgladzie" % name)
+            continue
+        ids = [i for x in ns for i in subs[x - 1]["ids"]]
+        words = [t for x in ns for t in subs[x - 1]["words"]]
+        lines, got = [[[]]], []
+        for t in fx["text"].split():
+            if t == "|":
+                lines.append([[]])
+            elif t == "/":
+                lines[-1].append([])
+            else:
+                lines[-1][-1].append(t)
+                got.append(t)
+        if got != words:
+            errors.append("%s: uklad zmienia slowa (poprawki tekstu ida przez edits): %s" % (name, " ".join(words)))
+            continue
+        if any(not l for sb in lines for l in sb):
+            errors.append("%s: pusty wiersz" % name)
+            continue
+        long_ = [" ".join(l) for sb in lines for l in sb if _ln(l) > M]
+        if long_ or any(len(sb) > L for sb in lines):
+            errors.append("%s: przekracza uklad %d zn x %d w.: %s" % (name, M, L, long_ or "za duzo wierszy"))
+            continue
+        s = set(ids)
+        lay["fixes"] = [f for f in lay["fixes"] if not s & set(f["ids"])]
+        lay["fixes"].append(dict(ids=ids, subs=[[len(l) for l in sb] for sb in lines]))
+    _dump(workdir, "layout.json", lay)
+    r = rebuild(workdir)
+    if errors:
+        r["layout_errors"] = errors
+    return r
+
+
+def rebuild(workdir, plan_patch=None, accept=None, **overrides):
     """Przebudowa bez renderu i transkrypcji: bierze zapisany plan.json i params.json, nadpisuje wskazane
-    parametry (np. profile="netflix", max_chars=37). plan_patch dokleja nowe pozycje do list planu."""
+    parametry (np. profile="netflix", max_chars=37, density="krotkie"). accept: numery id przyjetych korekt z pending
+    (albo "all"); pozostale z pending sa odrzucane, a te z uncertain zostaja w brzmieniu z transkrypcji. plan_patch dokleja nowe pozycje do list planu."""
     plan = _load(workdir, "plan.json") if os.path.exists(os.path.join(workdir, "plan.json")) else {}
     params = _load(workdir, "params.json") if os.path.exists(os.path.join(workdir, "params.json")) else {}
     for k, v in (plan_patch or {}).items():
@@ -919,6 +1192,14 @@ def rebuild(workdir, plan_patch=None, **overrides):
             plan[k] = dict(plan.get(k) or {}, **v)
         else:
             plan[k] = v
+    if accept is not None:
+        for r in _load(workdir, "pending.json"):
+            ok = accept == "all" and r["id"] <= MAX_PENDING or accept != "all" and r["id"] in accept
+            for ed in plan.get("edits", []):
+                if (ed["u"], ed["old"], ed.get("nth")) == (r["u"], r["old"], r.get("nth")):
+                    ed["ok"] = bool(ok)
+    if overrides.get("density", params.get("density", "pelne")) != params.get("density", "pelne"):
+        params["max_chars"] = params["max_lines"] = None  # inna gestosc = jej domyslny uklad, chyba ze podany
     params.update(overrides)
     return build(workdir, plan, **params)
 

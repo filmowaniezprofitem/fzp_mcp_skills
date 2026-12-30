@@ -3,21 +3,22 @@ name: "fzp-napisy-z-timeline"
 description: "Robi polskie napisy SRT z dialogów bieżącego timeline'u DaVinci Resolve Studio przez MCP: transkrypcja w Resolve, czasy z pojedynczych słów, polskie zasady podziału i łamania, korekty do akceptacji, wstawienie po timecodzie. Użyj, gdy ktoś prosi o napisy, transkrypcję albo plik SRT do materiału z Resolve."
 ---
 
-# Napisy z timeline'u DaVinci Resolve (wersja 3.1.1)
+# Napisy z timeline'u DaVinci Resolve (wersja 3.2)
 
 Autor: Filmowanie z Profitem (filmowaniezprofitem.pl). Licencja: MIT + Commons Clause.
 
 Wymagania: DaVinci Resolve Studio 21.1+ z włączonym MCP (File > Setup AI Assistants), narzędzia `run_script` i `run_script_unsafe`. Cała logika liczona (czasy, podział, łamanie, walidacja, SRT, operacje w Resolve) jest w bibliotece `scripts/napisy_lib.py`. Model zajmuje się tylko językiem i rozmową.
 
 ## Podział ról
-- **Biblioteka:** zapis i przywrócenie stanu projektu, render audio dialogów, transkrypcja, cięcia, domyślny podział na zdania składowe, podział i łamanie wierszy, czasy, walidacja, pliki SRT, import, weryfikacja.
-- **Model:** korekty transkrypcji, granice zdań składowych, usunięcie tekstu piosenek i szumów, przypisanie mówców, gdy wykrywanie zawiodło, rozmowa z użytkownikiem.
+- **Biblioteka:** zapis i przywrócenie stanu projektu, render audio dialogów, transkrypcja, cięcia, podział na napisy i łamanie wierszy, rozdzielanie korekt na drobne i istotne, czasy, walidacja, pliki SRT, import, weryfikacja.
+- **Model:** korekty transkrypcji, kontrola łamania gotowych napisów, usunięcie tekstu piosenek i szumów, przypisanie mówców, gdy wykrywanie zawiodło, rozmowa z użytkownikiem.
 - Czasy słów nigdy nie przechodzą przez rozmowę. Do modelu trafia tylko tekst jednostek `U1…Un`, podgląd napisów i ostrzeżenia.
 - Nie piszesz własnego kodu do rzeczy, które robi biblioteka. Skrypty to krótkie wywołania jej funkcji.
 
 ## Zasady
 - Tekst bierzesz wyłącznie ze ścieżek audio z dialogiem. Klipy na ścieżkach wideo służą tylko do wyznaczenia cięć. Muzyka jest ignorowana.
-- Korekty, które zmieniają sens albo są niepewne, wprowadzasz dopiero po akceptacji użytkownika.
+- Korekty, które zmieniają sens albo są niepewne, wchodzą dopiero po akceptacji użytkownika. Pilnuje tego biblioteka (`pending`), nie obchodzisz tego przez `"ok": true` na własną rękę.
+- Łamanie jest najważniejszą cechą tych napisów. Kontroli z Kroku 4 nie pomijasz.
 - Nie ruszasz zadań renderu ani istniejących napisów użytkownika. Nowe napisy trafiają na nową ścieżkę.
 - Na końcu i po każdym błędzie w połowie wywołujesz `restore(resolve, project, W)`. Przywraca ścieżki, ustawienia renderu, język transkrypcji, folder Media Poola i stronę oraz usuwa z Media Poola tymczasowy WAV.
 
@@ -29,9 +30,9 @@ Biblioteka leży na komputerze użytkownika w `~/.napisy-z-timeline/`. Uruchom p
 <!-- LIB:BEGIN (generowane przez tools/build.py - nie edytuj recznie) -->
 ```python
 import os, hashlib, subprocess, urllib.request
-VER = "3.1.1"
-SHA = "8841c03a78b15b9e8c38a2ea72bfea1465fcfd90490a43e568f4f3b4ce115ecd"
-URL = "https://raw.githubusercontent.com/filmowaniezprofitem/fzp_mcp_skills/napisy-v3.1.1/skills/fzp-napisy-z-timeline/scripts/napisy_lib.py"
+VER = "3.2"
+SHA = "b55f97127bf825c43b70f2f4673b8ba593aac3c0bd77870b1ad61f9b589c6cb4"
+URL = "https://raw.githubusercontent.com/filmowaniezprofitem/fzp_mcp_skills/napisy-v3.2/skills/fzp-napisy-z-timeline/scripts/napisy_lib.py"
 D = os.path.join(os.path.expanduser("~"), ".napisy-z-timeline")
 P = os.path.join(D, "napisy_lib_%s.py" % VER)
 h = lambda b: hashlib.sha256(b).hexdigest()
@@ -66,7 +67,7 @@ if ok:  # od razu srodowisko i inwentarz (Krok 0b)
 Nagłówek każdego kolejnego skryptu (`run_script_unsafe`):
 ```python
 import os
-exec(open(os.path.join(os.path.expanduser("~"), ".napisy-z-timeline", "napisy_lib_3.1.1.py"), encoding="utf-8").read(), globals())
+exec(open(os.path.join(os.path.expanduser("~"), ".napisy-z-timeline", "napisy_lib_3.2.py"), encoding="utf-8").read(), globals())
 W = "<folder roboczy>"
 ```
 <!-- LIB:END -->
@@ -86,7 +87,7 @@ JSON z 0a: `env`, `inv`, `abandoned`, `folder`. Po instalacji awaryjnej (fallbac
 ## Krok 1 – jedno pytanie startowe
 Jedno wywołanie AskUserQuestion, **maksymalnie 4 pytania po maks. 4 opcje** (opcja „Other” dochodzi sama):
 1. **Profil:** „montażowy” (Recommended) – napisy stykają się, przy ciszy > 1 s napis trwa jeszcze maks. 1 s; „netflix” – przerwa 2 klatki, przerwy < 0,5 s domykane, podtrzymanie 0,5 s. Oba: przyciąganie do cięć 0,5 s, napis 5/6–7 s, maks. 17 zn/s.
-2. **Układ:** „<preset z inv.layout> (Recommended)” np. „42 zn × 2 wiersze”, oraz „1 wiersz”. Własne wartości użytkownik wpisuje w „Other”. Wskazówka dla siebie: znaki ≈ szer_px × procent_kadru / (rozmiar_czcionki_px × 0,5).
+2. **Układ:** „<preset z inv.layout> (Recommended)” np. „42 zn × 2 wiersze”, oraz „1 wiersz”. Przy `inv.orientation == "pion"` dodaj opcję „mocniejsze cięcie: krótkie napisy, 1 wiersz × 24 zn” (`density="krotkie"`). W innych formatach krótkie napisy robisz tylko na prośbę użytkownika. Własne wartości użytkownik wpisuje w „Other”. Wskazówka dla siebie: znaki ≈ szer_px × procent_kadru / (rozmiar_czcionki_px × 0,5).
 3. **Ścieżki dialogowe:** pytanie wielokrotnego wyboru z ścieżkami audio z `inv.audio` (nazwa + klipy). Jeśli jest ich więcej niż 4, pierwsza opcja to „Wszystkie z mową: A1, A3…” (Twój wybór na podstawie nazw), druga „Wybiorę sam (wpisz w Other)”. Pomijasz muzykę i efekty.
 4. **Mówcy:** „jedna ścieżka napisów” (Recommended) albo „osobna ścieżka napisów na każdą ścieżkę dialogową”. Pytanie pomijasz, gdy jest tylko jedna ścieżka dialogowa.
 
@@ -109,46 +110,70 @@ Każde uruchomienie dostaje nowy folder roboczy: `W = new_workdir(folder, nazwa_
 Między krokami nie piszesz nic do użytkownika, chyba że coś poszło nie tak.
 
 ## Krok 3 – przegląd językowy (model)
-Domyślnie **tryb szybki**:
-- **Stosujesz od razu, bez pytania:** oczywiste literówki ASR, wielkie litery w nazwach własnych ze słownika, interpunkcję. Na końcu podajesz je jedną zbiorczą linią w raporcie („+ 23 drobne korekty interpunkcji i wielkich liter”).
-- **Pokazujesz do decyzji** w jednej tabeli: U | TC | oryginał | propozycja | pewność. Tylko pozycje o średniej i niskiej pewności, zmiany słów, które mogą zmienić sens, nazwy własne spoza słownika.
-- Jeśli materiał zaczyna się w połowie zdania, proponujesz wielokropek.
-- Gwarę i mowę potoczną zostawiasz, chyba że użytkownik zdecyduje inaczej.
-- **Podziały:** jednostka z więcej niż jednym zdaniem składowym (nowe orzeczenie po przecinku, wtrącenie typu „tak jak powiedziałam”) dostaje `split`. Błędny domyślny podział dostaje `join`. Stosujesz bez pytania, to sprawa redakcyjna.
-- **Usunięcia:** tekst piosenek, szumy, przypadkowe słowa z tła dostają `drop`. Pokazujesz je w tabeli.
-- **Mówcy:** jeśli wykryto jednego mówcę, a tekst wygląda na rozmowę (pytania i odpowiedzi), pytasz, kto mówi które kwestie, i używasz `speakers`.
-- Przy długim materiale tabela zawiera tylko pozycje do decyzji. Gdy jest ich ponad ~40, pokazujesz partiami.
-- Jeśli nic nie wymaga decyzji, nie pytasz, tylko od razu budujesz.
+Czytasz cały tekst raz, w kontekście całości, i wpisujesz do planu **wszystkie** korekty, także niepewne. Nie dzielisz ich sam na „bez pytania” i „do decyzji”, robi to biblioteka według rodzaju zmiany:
 
-Jeśli użytkownik poprosi o pełny przegląd (każda korekta osobno), przechodzisz na tryb pełny: tabela ze wszystkimi korektami, interpunkcja zebrana w jedną pozycję.
+| Rodzaj | Co się dzieje |
+|---|---|
+| forma: interpunkcja, wielkość liter | wchodzi, w raporcie liczba (`form`) |
+| drobna: literówka, końcówka, ogonki, pisownia łączna | wchodzi, w raporcie lista „było → jest” (`minor`) |
+| istotna: inne słowo, liczba, przeczenie, nazwa własna, dodane lub usunięte słowa | **nie wchodzi**, czeka w `pending` (najwyżej 15), reszta w `uncertain` |
+
+- `"ok": true` dodajesz tylko wtedy, gdy nazwa jest w słowniku podanym przez użytkownika albo użytkownik już o tej zmianie zdecydował.
+- Interpunkcja ma znaczenie dla podziału na napisy: uzupełnij brakujące kropki i przecinki, zwłaszcza na końcach zdań i przed „że”, „który”, „bo”, „żeby”.
+- Nie poprawiasz stylu. Gwarę, mowę potoczną i powtórzenia zostawiasz, chyba że użytkownik zdecyduje inaczej.
+- Jeśli słowo wygląda na przekręcone, a nie wiesz, co padło, dodaj najlepszą propozycję. Trafi do decyzji.
+- Jeśli materiał zaczyna się w połowie zdania, zaproponuj wielokropek.
+- **Usunięcia:** tekst piosenek, szumy, przypadkowe słowa z tła pokazujesz w tabeli decyzji razem z `pending`. Do `drop` trafiają dopiero po akceptacji.
+- **Mówcy:** jeśli wykryto jednego mówcę, a tekst wygląda na rozmowę (pytania i odpowiedzi), pytasz, kto mówi które kwestie, i używasz `speakers`.
+- **Podziału na napisy nie planujesz.** Biblioteka układa napisy z całych zdań, granice jednostek `U` jej nie wiążą. `split` i `join` służą tylko do wyjątków.
 
 Plan (biblioteka zapisuje go w `W/plan.json` przy `build`):
 ```json
-{"edits":[{"u":3,"old":"odra","new":"Odra"}],
- "split":[{"u":9,"before":"miałam"}],
- "join":[4], "drop":[12], "speakers":{"31":"B"}}
+{"edits":[{"u":3,"old":"odra","new":"Odra"}, {"u":5,"old":"to","new":"To","nth":1}],
+ "drop":[12], "speakers":{"31":"B"},
+ "split":[{"u":9,"before":"miałam"}], "join":[4]}
 ```
-- `old` to dokładny fragment jednostki `u`. `new` może mieć inną liczbę słów, czasy rozkładają się proporcjonalnie.
-- `split.before` to fragment, od którego zaczyna się nowa jednostka.
-- `join: [n]` łączy Un z Un+1.
+- `old` to dokładny fragment jednostki `u`, z sąsiednim słowem, jeśli samo słowo się powtarza. Gdy fragment występuje kilka razy, biblioteka zgłosi błąd. Podaj wtedy dłuższy fragment albo `nth` (które wystąpienie).
+- `new` może mieć inną liczbę słów, czasy rozkładają się proporcjonalnie.
+- `split.before` wymusza nowy napis od tego miejsca. `join: [n]` pozwala Un i Un+1 trafić do jednego napisu mimo końca zdania.
+
+Jeśli użytkownik poprosi o pełny przegląd, pokaż tabelę ze wszystkimi korektami przed `build`.
 
 ## Krok 4 – budowa SRT
-1. `r = build(W, plan, profil, max_chars, max_lines, merge=True, per_speaker=False)`.
-   - Jeśli `r["errors"]` nie jest puste, popraw plan (zwykle `old` nie pasuje dosłownie) i powtórz.
-2. Dla każdego pliku z `r["files"]` wywołaj `import_srt(project, plik)`. Klip trafia do binu „Napisy” i zostaje zaznaczony, a playhead staje na początku timeline'u.
-3. Pokaż użytkownikowi:
+1. `r = build(W, plan, profil, max_chars, max_lines, density="pelne", per_speaker=False)`. Bez `max_chars` i `max_lines` biblioteka bierze układ z orientacji timeline'u.
+   - `density="pelne"` (domyślnie): jak najpełniejsze napisy w granicach układu.
+   - `density="krotkie"`: mocniejsze cięcie, jeden wiersz (24 zn w pionie). Jeszcze krócej: dodaj np. `max_chars=16`.
+   - Jeśli `r["errors"]` nie jest puste, popraw plan i powtórz.
+2. **Decyzje.** Jeśli `r["pending"]` nie jest puste albo są usunięcia do potwierdzenia, pokaż jedną tabelę: nr | TC | było | propozycja. Potem `r = rebuild(W, accept=[numery id])`, `accept="all"` albo `accept=[]`; usunięcia dodaj w `plan_patch={"drop":[...]}`. Gdy nie ma nic do decyzji, nie pytasz.
+3. **Kontrola łamania.** Przeczytaj cały `r["preview"]` (`N<numer> czas wiersz / wiersz`) i popraw tylko złe miejsca, wszystkie w jednym wywołaniu:
+   ```python
+   r = relayout(W, [{"n": 12, "text": "pierwszy wiersz / drugi wiersz"},
+                    {"n": [20, 21], "text": "wiersz / wiersz | wiersz / wiersz"}])
+   ```
+   `/` to nowy wiersz, `|` nowy napis, `n` to numery z ostatniego podglądu. Słów nie zmieniasz. Błędne pozycje wracają w `r["layout_errors"]`, reszta jest zastosowana. Jeden przebieg wystarczy, nie poleruj w pętli.
+
+   Szukasz:
+   - rozdzielonych par: przymiotnik i rzeczownik, imię i nazwisko, liczba i to, co liczy, człony nazwy, czasownik i „się”, „będzie” i czasownik,
+   - spójnika, przyimka albo „nie” na końcu wiersza lub napisu,
+   - napisu, który zaczyna nową myśl i urywa ją po 1–2 słowach,
+   - samotnego słowa w wierszu lub napisie, gdy zmieściłoby się obok.
+
+   Dobrze złamanych nie ruszasz, nawet jeśli da się inaczej.
+4. Dla każdego pliku z końcowego `r["files"]` wywołaj `import_srt(project, plik)`. Klip trafia do binu „Napisy” i zostaje zaznaczony, a playhead staje na początku timeline'u. Importujesz tylko ostatnią wersję, nie robocze z punktów 1–3.
+5. Pokaż użytkownikowi:
    - podgląd (`r["preview"]`; przy dużej liczbie pierwsze 20 napisów),
-   - `r["warnings"]` (ważne: szybkość powyżej 17 zn/s, łamanie, cięcia, czasy), krótko pogrupowane, z timecode'ami,
-   - `r["warnings_soft"]` (15–17 zn/s, normalne tempo mowy) tylko jako liczba, np. „+ 6 napisów 15–17 zn/s”. Nie wymieniaj ich, chyba że użytkownik zapyta,
+   - `r["minor"]` jako krótką listę „TC było → jest”, `r["form"]` jako liczbę, `r["uncertain"]` z TC jako miejsca do sprawdzenia,
+   - `r["warnings"]` (ważne: szybkość, wiszące słowa, cięcia, czasy), krótko pogrupowane, z timecode'ami,
+   - `r["warnings_soft"]` (szybciej niż zalecane, ale w limicie) tylko jako liczba. Nie wymieniaj ich, chyba że użytkownik zapyta,
    - ścieżki plików.
 
-   Liczby i timecode'y w raporcie bierzesz z wyniku `build` (`len(...)`), nie liczysz ich sam z podglądu.
+   Liczby i timecode'y w raporcie bierzesz z wyniku biblioteki (`len(...)`), nie liczysz ich sam z podglądu. `uncertain` bierzesz z pierwszego `build`, bo po decyzji lista jest pusta.
 
 Pliki:
 - `files`: SRT do wstawienia w Resolve. Czasy są bezwzględnym timecode'em timeline'u, bo tak czyta je „Insert … Using Timecode”.
 - `delivery`: wersja od 00:00:00 dla klienta (`*_od_zera.srt`). Powstaje tylko wtedy, gdy timeline nie startuje od zera.
 
-Co już robi biblioteka: przyciąganie do cięć, styk i podtrzymanie, łączenie krótkich części jednego zdania (każda w osobnym wierszu), pożyczanie czasu od sąsiadów, osobny napis przy zmianie mówcy, dzielenie zbyt długich napisów, timecode drop-frame w podglądzie.
+Co już robi biblioteka: wybiera podział na napisy i łamanie wierszy razem, dla całego zdania naraz (składnia, pauzy, cięcia obrazu, szybkość czytania), nie łączy różnych zdań ani mówców w jednym napisie, przyciąga do cięć, liczy styk i podtrzymanie, pożycza czas od sąsiadów, pokazuje timecode drop-frame w podglądzie.
 
 ## Krok 5 – wstawienie i weryfikacja
 1. Poproś użytkownika o jeden klik: w Media Poolu prawy klik na zaznaczonym klipie SRT → **Insert Selected Subtitles to Timeline Using Timecode**.
@@ -161,22 +186,27 @@ Co już robi biblioteka: przyciąganie do cięć, styk i podtrzymanie, łączeni
 
 ## Przebudowa (bez renderu i transkrypcji)
 Gdy użytkownik po obejrzeniu chce coś zmienić w tym samym przebiegu:
+- mocniejsze cięcie, np. do rolek: `rebuild(W, density="krotkie")`, jeszcze krócej `rebuild(W, density="krotkie", max_chars=16)`, powrót `rebuild(W, density="pelne")`;
 - inne parametry: `rebuild(W, profile="netflix")`, `rebuild(W, max_chars=37, max_lines=1)`;
+- łamanie w konkretnym miejscu: `relayout(W, [...])`;
 - dodatkowe korekty: `rebuild(W, plan_patch={"edits":[...], "drop":[...]})`.
+
+Ręczne układy z `relayout` obowiązują dla tego samego układu i gęstości. Po ich zmianie biblioteka zwraca `layout_skipped`, a ty robisz kontrolę łamania jeszcze raz.
 
 Potem `import_srt`, prośba o usunięcie poprzedniej ścieżki napisów i wstawienie nowej, `verify`. Każda przebudowa zapisuje nowy plik `_v2`, `_v3`…; poprzednie zostają.
 
 ## Raport końcowy (krótko)
 - pliki SRT (do Resolve i dla klienta), ścieżka napisów,
-- profil, znaki × wiersze, liczba napisów, liczba korekt (przyjęte do decyzji + drobne automatyczne),
-- ważne ostrzeżenia z timecode'ami, miękkie (15–17 zn/s) tylko liczbą,
+- profil, znaki × wiersze, gęstość, jeśli „krótkie”, liczba napisów, korekty: przyjęte decyzje, drobne „było → jest”, liczba zmian formy, miejsca niepewne z TC,
+- ważne ostrzeżenia z timecode'ami, miękkie tylko liczbą,
 - nic o krokach, które przeszły bez problemu.
 
 ## Funkcje biblioteki (ściąga)
-`check_env(resolve)`, `inventory(project)`, `find_abandoned(project, folder=None)`, `default_folder(nazwa)`, `new_workdir(folder, nazwa)`, `snapshot(resolve, project, W, force=False)`, `start_render(project, W, ścieżki)`, `render_done(project, job)`, `import_and_transcribe(resolve, project, W, wav, speakers=True)`, `wait_transcription(project, wav, wait_s=50)`, `export_words(project, W, wav, track_label=None)`, `prepare(W, profil)`, `build(W, plan, profile, max_chars, max_lines, merge=True, per_speaker=False, tc_clock=False)`, `rebuild(W, plan_patch=None, **parametry)`, `import_srt(project, plik)`, `verify(project, plik)`, `restore(resolve, project, W)`.
+`check_env(resolve)`, `inventory(project)`, `find_abandoned(project, folder=None)`, `default_folder(nazwa)`, `new_workdir(folder, nazwa)`, `snapshot(resolve, project, W, force=False)`, `start_render(project, W, ścieżki)`, `render_done(project, job)`, `import_and_transcribe(resolve, project, W, wav, speakers=True)`, `wait_transcription(project, wav, wait_s=50)`, `export_words(project, W, wav, track_label=None)`, `prepare(W, profil)`, `build(W, plan, profile, max_chars, max_lines, density="pelne", per_speaker=False, tc_clock=False)`, `rebuild(W, plan_patch=None, accept=None, **parametry)`, `relayout(W, poprawki)`, `import_srt(project, plik)`, `verify(project, plik)`, `restore(resolve, project, W)`.
 
 ## Fakty o Resolve 21.1 (sprawdzone)
 - `TranscribeAudio` działa tylko na stronie Edit. Daje czasy pojedynczych słów, ale pierwsze słowo po ciszy bywa rozciągnięte (biblioteka to koryguje).
+- Język polski transkrypcji przyjmuje się dopiero po włączeniu `transcriptionExtendedLanguageSupport`. Biblioteka to robi, sprawdza i przywraca na końcu.
 - Render WAV: `SetCurrentRenderFormatAndCodec("wav", …)` zwraca False, więc biblioteka ustawia format przez `SetRenderSettings` i tryb Single clip.
 - SRT importuje się przez `ImportMedia([ścieżka])`. Forma ze słownikiem `{"FilePath": …}` nie działa.
 - Create Subtitles from Audio: polski wymaga włączenia „Use experimental languages” w Resolve. Nie daje czasu słów, więc używaj tylko na życzenie, jako kontrolę brakujących słów, na duplikacie timeline'u.

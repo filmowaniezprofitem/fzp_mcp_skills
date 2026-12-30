@@ -6,7 +6,7 @@ Zestaw skilli do pracy z MCP DaVinci Resolve z użyciem Claude. Przygotowane prz
 |---|---|---|---|
 | [fzp-katalog-wypowiedzi](skills/fzp-katalog-wypowiedzi/SKILL.md) | Katalog wypowiedzi dla reżysera, producenta albo klienta: metadane osób i tematów, markery z ID na cytatach, dokument DOCX do pracy offline; z odesłanego dokumentu nowy timeline w wybranej kolejności | 1.0 | `katalog-v…` |
 | [fzp-szybka-narracja](skills/fzp-szybka-narracja/SKILL.md) | Gotowa narracja z wypowiedzi według briefu: transkrypcja timeline'u albo binu, podział na wątki, propozycja tekstowa z czasami i brakami, po akceptacji nowy timeline cięty na granicach słów | 1.1 | `narracja-v…` |
-| [fzp-napisy-z-timeline](skills/fzp-napisy-z-timeline/SKILL.md) | Polskie napisy SRT z dialogów bieżącego timeline'u: transkrypcja w Resolve, czasy z pojedynczych słów, polskie zasady łamania wierszy, korekty do akceptacji, wstawienie po timecodzie | 3.1.1 | `napisy-v…` |
+| [fzp-napisy-z-timeline](skills/fzp-napisy-z-timeline/SKILL.md) | Polskie napisy SRT z dialogów bieżącego timeline'u: transkrypcja w Resolve, czasy z pojedynczych słów, polskie zasady łamania wierszy, korekty do akceptacji, wstawienie po timecodzie | 3.2 | `napisy-v…` |
 
 ## Wymagania (wszystkie skille)
 
@@ -90,11 +90,16 @@ Otwórz w Resolve timeline z dialogami i napisz do Claude, np.:
 Claude zada jedno pytanie startowe (profil czasów, układ wierszy, ścieżki dialogowe, mówcy), pokaże do decyzji tylko niepewne korekty i poprosi o jeden klik:
 **Media Pool → prawy klik na zaznaczonym pliku SRT → Insert Selected Subtitles to Timeline Using Timecode.**
 
-Po obejrzeniu możesz poprosić o zmiany bez ponownej transkrypcji, np. „przebuduj na 37 znaków” albo „profil netflix”.
+Po obejrzeniu możesz poprosić o zmiany bez ponownej transkrypcji, np. „przebuduj na 37 znaków”, „profil netflix” albo „potnij mocniej, to na rolkę”.
 
 Pliki trafiają do `Pulpit/Napisy_<timeline>/<timeline>_<data>/`:
 - `*_v1.srt` – do Resolve (bezwzględny timecode timeline'u),
 - `*_v1_od_zera.srt` – dla klienta, od 00:00:00 (gdy timeline nie startuje od zera).
+
+### Gęstość napisów
+
+- **pełne** (domyślnie): jak najpełniejsze napisy w granicach układu, np. 42 znaki × 2 wiersze w poziomie i 24 × 3 w pionie.
+- **krótkie** (na życzenie, głównie do pionu): mocniejsze cięcie, jeden wiersz.
 
 ### Profile czasów
 
@@ -120,7 +125,7 @@ Jeśli komputer z Resolve nie ma dostępu do sieci, skopiuj plik biblioteki z wy
 |---|---|---|
 | fzp-katalog-wypowiedzi | `scripts/katalog_lib.py` | `~/.fzp-katalog-wypowiedzi/katalog_lib_1.0.py` |
 | fzp-szybka-narracja | `scripts/narracja_lib.py` | `~/.fzp-szybka-narracja/narracja_lib_1.1.py` |
-| fzp-napisy-z-timeline | `scripts/napisy_lib.py` | `~/.napisy-z-timeline/napisy_lib_3.1.1.py` |
+| fzp-napisy-z-timeline | `scripts/napisy_lib.py` | `~/.napisy-z-timeline/napisy_lib_3.2.py` |
 
 Na Windows `~` to `C:\Users\<nazwa>`.
 

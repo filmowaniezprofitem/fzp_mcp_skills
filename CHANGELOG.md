@@ -2,6 +2,16 @@
 
 Format tagów: `<prefiks>-v<wersja>`, np. `napisy-v3.1` albo `narracja-v1.0` (prefiksy w `tools/release.json`). Sekcja o nazwie tagu trafia do opisu wydania na GitHubie.
 
+## napisy-v3.2
+
+- **Nowy podział na napisy:** biblioteka wybiera granice napisów i łamanie wierszy razem, dla całego zdania, zamiast ciąć po każdym zdaniu składowym i potem sklejać. Napisy są pełniejsze i jest ich mniej.
+- **Lepsze łamanie:** trzyma razem przymiotnik z rzeczownikiem, liczebniki, nazwy własne, „się”, „będzie” z czasownikiem; pilnuje też wiszących słów na końcu napisu, nie tylko wiersza.
+- **Gęstość:** `density="pelne"` (domyślnie) i `density="krotkie"` (mocniejsze cięcie, jeden wiersz, na życzenie, głównie do pionu).
+- **Kontrola łamania:** `relayout()` poprawia układ wskazanych napisów bez zmiany słów; poprawki przetrwają późniejsze korekty tekstu.
+- **Korekty według rodzaju zmiany:** forma i drobne wchodzą od razu (drobne z listą „było → jest”), istotne czekają na decyzję, najwyżej 15 naraz.
+- **Powtórzone słowa (błąd):** korekta trafiała w pierwsze pasujące słowo jednostki. Teraz niejednoznaczny fragment jest błędem, a wystąpienie można wskazać przez `nth`.
+- **Język transkrypcji (błąd):** polski mógł po cichu się nie ustawić. Biblioteka włącza obsługę języków rozszerzonych, sprawdza wynik i przywraca ustawienia.
+
 ## narracja-v1.1
 
 Poprawki po pierwszym użyciu na materiale produkcyjnym (relacja z rajdu, 8 subclipów z dwóch nagrań, ok. 15 min wypowiedzi) i nowy przebieg pracy.

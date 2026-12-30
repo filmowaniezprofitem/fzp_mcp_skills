@@ -168,7 +168,7 @@ def test_build_end_to_end(tmp_path, L, profile):
 def test_rebuild_keeps_plan_and_overrides(tmp_path, L):
     w, words = make_workdir(tmp_path, L)
     L.prepare(w)
-    r1 = L.build(w, {"edits": [{"u": 1, "old": "Marcin", "new": "Marcin Testowy"}]}, "montazowy")
+    r1 = L.build(w, {"edits": [{"u": 1, "old": "Marcin", "new": "Marcin Testowy", "ok": True}]}, "montazowy")
     r2 = L.rebuild(w, profile="netflix", max_chars=32)
     assert r2["params"]["profile"] == "netflix" and r2["params"]["max_chars"] == 32
     assert r2["params"]["words"] == r1["params"]["words"] == len(words) + 1
@@ -191,7 +191,7 @@ def test_build_df_preview(tmp_path, L):
     w, _ = make_workdir(tmp_path, L, fps=30000 / 1001, start_frame=107892, df=True)
     L.prepare(w)
     r = L.build(w, {}, "montazowy")
-    assert all(";" in p.split(" ")[0] for p in r["preview"])
+    assert all(";" in p.split(" ")[1] for p in r["preview"])
 
 
 def test_build_per_speaker(tmp_path, L):
@@ -211,6 +211,174 @@ def test_soft_speed_warnings_separated(tmp_path, L):
     cps = lambda x: float(re.search(r"([\d.]+) zn/s", x).group(1))
     assert all(15 < cps(x) <= 17 for x in r["warnings_soft"])
     assert all(cps(x) > 17 for x in r["warnings"] if "szybki napis" in x)
+
+
+# ------------------------------------------------------------------ 3.2: podzial, uklad, korekty
+TEXT = ("Pamiętam, jak pierwszy raz stanąłem na planie, z którym nie miałem wcześniej nic wspólnego. "
+        "Chcielibyśmy podziękować wszystkim, którzy nas wspierali, bo bez nich nie bylibyśmy tu, gdzie jesteśmy. "
+        "Myślę, że to był dobry rok. Nie wiem, co będzie dalej, ale na pewno się nie poddamy.")
+
+
+def text_workdir(tmp_path, L, text=TEXT, layout=(42, 2), orientation="poziom", pause=15):
+    words, t = [], 10
+    for x in text.split():
+        d = max(3, int((len(x) + 0.6) / 15 * 25))
+        words.append(dict(t=x, s=t, e=t + d, sp="S1"))
+        t += d + (pause if x[-1] in ".?!" else 4 if x[-1] == "," else 0)
+    w = str(tmp_path)
+    inv = dict(timeline="T", fps=25, df=False, res=[1920, 1080], orientation=orientation, layout=list(layout),
+               start_tc="00:00:00:00", start_frame=0, end_frame=t + 50, audio=[], lang="pl", subtitle_tracks=0)
+    L._dump(w, "words.json", words)
+    L._dump(w, "timeline.json", dict(cuts=[], inv=inv))
+    L.prepare(w)
+    return w
+
+
+def lines_of(r):
+    return [p.split(" ", 2)[2] for p in r["preview"]]
+
+
+def test_full_density_joins_clauses(tmp_path, L):
+    r = L.build(text_workdir(tmp_path, L), {})
+    ls = lines_of(r)
+    assert "Myślę, że to był dobry rok." in ls
+    assert "Chcielibyśmy podziękować wszystkim, / którzy nas wspierali," in ls
+    assert not any(l in ("Myślę,", "Pamiętam,", "Nie wiem,") for l in ls)
+
+
+def test_sentences_never_share_subtitle(tmp_path, L):
+    for l in lines_of(L.build(text_workdir(tmp_path, L), {})):
+        assert not any(L._sentence_end(t) for t in l.split()[:-1])
+
+
+def test_short_density_cuts_more_and_uses_one_line(tmp_path, L):
+    w = text_workdir(tmp_path, L, layout=(24, 3), orientation="pion")
+    a = L.build(w, {})
+    b = L.rebuild(w, density="krotkie")
+    assert b["counts"]["all"] > a["counts"]["all"]
+    assert b["params"]["max_chars"] == 24 and b["params"]["max_lines"] == 1
+    assert not any(" / " in l for l in lines_of(b))
+    c = L.rebuild(w, density="pelne")
+    assert lines_of(c) == lines_of(a) and c["params"]["max_lines"] == 3
+    assert "errors" in L.rebuild(w, density="inne")
+
+
+def test_split_and_join_are_respected(tmp_path, L):
+    w = text_workdir(tmp_path, L, "Myślę, że to był dobry rok. Tak. Na pewno.")
+    ls = lines_of(L.build(w, {"split": [{"u": 2, "before": "dobry"}]}))
+    assert "dobry rok." in ls
+    n = [i for i, u in enumerate(L._load(w, "units.json"), 1)][-2]
+    assert "Tak. Na pewno." in " ".join(lines_of(L.build(w, {"join": [n]}))).replace(" / ", " ")
+
+
+def test_no_hanging_words_at_line_and_subtitle_ends(tmp_path, L):
+    r = L.build(text_workdir(tmp_path, L), {})
+    assert not [x for x in r["warnings"] if "wiszace" in x]
+
+
+def test_words_preserved_in_all_modes(tmp_path, L):
+    w = text_workdir(tmp_path, L)
+    for kw in ({}, dict(density="krotkie"), dict(max_chars=18, max_lines=1), dict(max_chars=32, max_lines=2)):
+        r = L.build(w, {}, **kw)
+        assert " ".join(lines_of(r)).replace(" / ", " ") == TEXT
+        M, N = r["params"]["max_chars"], r["params"]["max_lines"]
+        for l in lines_of(r):
+            assert len(l.split(" / ")) <= N and all(len(x) <= M for x in l.split(" / "))
+
+
+def test_relayout(tmp_path, L):
+    w = text_workdir(tmp_path, L)
+    r = L.build(w, {})
+    n = next(i for i, l in enumerate(lines_of(r), 1) if l.startswith("Myślę"))
+    r2 = L.relayout(w, [{"n": n, "text": "Myślę, / że to był | dobry rok."}])
+    ls = lines_of(r2)
+    assert "layout_errors" not in r2 and "Myślę, / że to był" in ls and "dobry rok." in ls
+    # przetrwa korekte innego miejsca i zmiane profilu
+    r3 = L.rebuild(w, profile="netflix", plan_patch={"edits": [{"u": 1, "old": "Pamiętam,", "new": "pamiętam,"}]})
+    assert "Myślę, / że to był" in lines_of(r3)
+    # inny uklad: reczne zlamanie nie obowiazuje i jest to zgloszone
+    r4 = L.rebuild(w, max_chars=32)
+    assert r4["layout_skipped"] == 1 and "Myślę, / że to był" not in lines_of(r4)
+
+
+def test_relayout_rejects_changed_words_and_too_long(tmp_path, L):
+    w = text_workdir(tmp_path, L)
+    r = L.build(w, {})
+    bad = L.relayout(w, [{"n": 1, "text": "coś innego"}, {"n": 999, "text": "x"}, {"n": [1, 3], "text": "x"},
+                         {"n": 1, "text": lines_of(r)[0] + " /"}])
+    assert len(bad["layout_errors"]) == 4 and lines_of(bad) == lines_of(r)
+
+
+@pytest.mark.parametrize("old,new,kind", [
+    ("odra", "Odra", "forma"), ("tak tak", "tak, tak.", "forma"),
+    ("napewno", "na pewno", "drobna"), ("zrobilem", "zrobiłem", "drobna"), ("dzis", "Dziś", "drobna"),
+    ("filmy", "filmu", "drobna"),
+    ("dwadzieścia", "20", "istotna"), ("250", "205", "istotna"), ("wiem", "nie wiem", "istotna"),
+    ("niezły", "zły", "istotna"), ("kowalsky", "Kowalski", "istotna"), ("kot", "dom", "istotna"),
+    ("no i", "", "istotna"), ("bardzo", "bardzo dobrze", "istotna")])
+def test_edit_kind(L, old, new, kind):
+    assert L.edit_kind(old, new) == kind
+
+
+def test_pending_accept_reject(tmp_path, L):
+    w = text_workdir(tmp_path, L, "Mamy dwie maszyny i jeden garaż. Wszystko poszlo dobrze.")
+    plan = {"edits": [{"u": 1, "old": "dwie", "new": "trzy"}, {"u": 1, "old": "garaż.", "new": "warsztat."},
+                      {"u": 2, "old": "poszlo", "new": "poszło"}]}
+    r = L.build(w, plan)
+    txt = " ".join(lines_of(r))
+    assert "dwie" in txt and "garaż" in txt and "poszło" in txt
+    assert len(r["pending"]) == 2 and [m["new"] for m in r["minor"]] == ["poszło"]
+    pid = next(p["id"] for p in r["pending"] if p["new"] == "trzy")
+    r = L.rebuild(w, accept=[pid])
+    txt = " ".join(lines_of(r))
+    assert "trzy" in txt and "garaż" in txt and "warsztat" not in txt and r["pending"] == []
+
+
+def test_pending_limit(tmp_path, L):
+    w = text_workdir(tmp_path, L, " ".join("słowo%s jest." % c for c in "abcdefghijklmnopqrst"))
+    r = L.build(w, {"edits": [{"u": i, "old": "jest.", "new": "zostało."} for i in range(1, 21)]})
+    assert len(r["pending"]) == 15 and len(r["uncertain"]) == 5
+    assert " ".join(lines_of(L.rebuild(w, accept="all"))).count("zostało.") == 15
+
+
+def test_ambiguous_edit_is_error_not_first_match(tmp_path, L):
+    w = text_workdir(tmp_path, L, "to nie jest to o czym mówiłem.")
+    r = L.build(w, {"edits": [{"u": 1, "old": "to", "new": "To"}]})
+    assert "2 razy" in r["errors"][0]
+    r = L.build(w, {"edits": [{"u": 1, "old": "to", "new": "To", "nth": 1}]})
+    assert lines_of(r)[0].startswith("To nie jest to")
+
+
+def test_unknown_unit_is_error(tmp_path, L):
+    assert "errors" in L.build(text_workdir(tmp_path, L), {"edits": [{"u": 99, "old": "a", "new": "b"}]})
+
+
+def test_long_text_without_punctuation_is_fast(tmp_path, L):
+    import time
+    w = text_workdir(tmp_path, L, " ".join(["a ja wtedy jeszcze nie wiedziałem że to będzie trwało tyle lat"] * 500))
+    t = time.time()
+    r = L.build(w, {})
+    assert "errors" not in r and time.time() - t < 10
+
+
+class LangProject:
+    def __init__(self, needs_ext=True, supports=True):
+        self.v, self.needs, self.sup = {"transcriptionLanguage": "auto", "transcriptionExtendedLanguageSupport": "0"}, needs_ext, supports
+
+    def GetSetting(self, k):
+        return self.v.get(k)
+
+    def SetSetting(self, k, x):
+        if k == "transcriptionLanguage" and (not self.sup or self.needs and self.v["transcriptionExtendedLanguageSupport"] != "1"):
+            return False
+        self.v[k] = x
+        return True
+
+
+def test_polish_needs_extended_languages(L):
+    p = LangProject()
+    assert L.set_transcription_language(p, "pl") and p.v["transcriptionLanguage"] == "pl"
+    assert not L.set_transcription_language(LangProject(supports=False), "pl")
 
 
 # ------------------------------------------------------------------ atrapy API Resolve
